@@ -5,6 +5,13 @@ Leap.Mediatr is an in-process mediator for .NET 10. A component sends a request,
 Add a project reference to `Leap.Mediatr/Leap.Mediatr.csproj`, then call `AddLeapMediator` while building the service collection. A generic host already provides `IServiceCollection`.
 
 ```csharp
+// One type registers every handler in that project.
+builder.Services.AddLeapMediator(typeof(CreateUserHandler));
+```
+
+Add pipeline behaviors with the configuration overload:
+
+```csharp
 builder.Services.AddLeapMediator(configuration =>
 {
     configuration.RegisterServicesFromAssemblyContaining<CreateUserHandler>();
@@ -23,43 +30,59 @@ public sealed class UserEndpoints(IMediator mediator)
 
 `AddLeapMediator` can be called once per service collection. The configuration object cannot be changed after that call returns.
 
-## Requests
+## Commands and queries
 
-A request has exactly one handler and returns a response.
+A command changes state. A query reads state. Both are requests: one handler, sent with `Send`.
+
+A command that returns an id implements `IRequest<Guid>`. The handler implements `IRequestHandler<CreateUser, Guid>`:
 
 ```csharp
-public sealed record GetUser(Guid Id) : IRequest<User>;
+public sealed record CreateUser(string Name, string Email) : IRequest<Guid>;
 
-public sealed class GetUserHandler(IUserStore users) : IRequestHandler<GetUser, User>
+public sealed class CreateUserHandler(IUserStore users) : IRequestHandler<CreateUser, Guid>
 {
-    public Task<User> Handle(GetUser request, CancellationToken cancellationToken)
-        => users.FindAsync(request.Id, cancellationToken);
+    public async Task<Guid> Handle(CreateUser command, CancellationToken cancellationToken)
+    {
+        var user = await users.AddAsync(command.Name, command.Email, cancellationToken);
+        return user.Id;
+    }
+}
+```
+
+A query implements `IRequest<TResponse>` with the value it returns:
+
+```csharp
+public sealed record GetUser(Guid Id) : IRequest<User?>;
+
+public sealed class GetUserHandler(IUserStore users) : IRequestHandler<GetUser, User?>
+{
+    public Task<User?> Handle(GetUser query, CancellationToken cancellationToken)
+        => users.FindAsync(query.Id, cancellationToken);
 }
 ```
 
 ```csharp
-User user = await mediator.Send(new GetUser(id), cancellationToken);
+Guid id = await mediator.Send(new CreateUser("Ada", "ada@example.com"), cancellationToken);
+User? user = await mediator.Send(new GetUser(id), cancellationToken);
 ```
 
-`Send` passes the cancellation token to the handler and to every pipeline behavior.
-
-A request with no response value implements `IRequest`. The handler implements `IRequestHandler<TRequest>` and returns `Task`. `Send` then returns `Unit`.
+A command with no response value implements `IRequest`. The handler implements `IRequestHandler<TRequest>` and returns `Task`. `Send` then returns `Unit`.
 
 ```csharp
 public sealed record RenameUser(Guid Id, string Name) : IRequest;
 
 public sealed class RenameUserHandler(IUserStore users) : IRequestHandler<RenameUser>
 {
-    public Task Handle(RenameUser request, CancellationToken cancellationToken)
-        => users.RenameAsync(request.Id, request.Name, cancellationToken);
+    public Task Handle(RenameUser command, CancellationToken cancellationToken)
+        => users.RenameAsync(command.Id, command.Name, cancellationToken);
 }
 ```
 
 ```csharp
-await mediator.Send(new RenameUser(id, "Ada"), cancellationToken);
+await mediator.Send(new RenameUser(id, "Ada Lovelace"), cancellationToken);
 ```
 
-Register a void handler manually as either `IRequestHandler<RenameUser>` or `IRequestHandler<RenameUser, Unit>`. Assembly scanning registers `IRequestHandler<RenameUser, Unit>`.
+`Send` passes the cancellation token to the handler and to every pipeline behavior. Register a void handler manually as either `IRequestHandler<RenameUser>` or `IRequestHandler<RenameUser, Unit>`. Assembly scanning registers `IRequestHandler<RenameUser, Unit>`.
 
 `Send(object)` dispatches from the runtime type. That type must implement exactly one `IRequest<TResponse>`.
 
@@ -232,7 +255,19 @@ A cancellation that was actually requested is not passed to exception handlers. 
 
 ## Registration
 
-Scan an assembly:
+Pass one type from a project. Every handler, notification handler, stream handler, closed behavior, and processor in that assembly is registered:
+
+```csharp
+services.AddLeapMediator(typeof(CreateUserHandler));
+```
+
+Handlers that live in more than one project need one marker type from each assembly:
+
+```csharp
+services.AddLeapMediator(typeof(CreateUserHandler), typeof(PlaceOrderHandler));
+```
+
+The same scan is available from an assembly, or from the configuration overload when you also add behaviors:
 
 ```csharp
 services.AddLeapMediator(typeof(CreateUserHandler).Assembly);
@@ -243,6 +278,7 @@ services.AddLeapMediator(configuration =>
     configuration.RegisterServicesFromAssembly(
         typeof(CreateUserHandler).Assembly,
         type => type.Namespace?.StartsWith("MyApp.Users") == true);
+    configuration.AddOpenBehavior(typeof(LoggingBehavior<,>));
 });
 ```
 

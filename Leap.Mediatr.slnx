@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Leap.Mediatr/Leap.Mediatr.csproj" />
+  <Project Path="Leap.Mediatr.Tests/Leap.Mediatr.Tests.csproj" />
+</Solution>
